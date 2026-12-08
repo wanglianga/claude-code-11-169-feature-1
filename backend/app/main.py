@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db
 from .routers.api import router
+from .routers.repair_api import router as repair_router
 
 FRONTEND_DIST = Path(os.environ.get("FRONTEND_DIST", str(db.PROJECT_ROOT / "frontend" / "dist")))
 
@@ -29,6 +30,7 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(repair_router)
 
 
 @app.on_event("startup")

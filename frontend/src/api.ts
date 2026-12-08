@@ -6,7 +6,7 @@ export interface UserInfo {
   id: string
   username: string
   name: string
-  role: 'customer' | 'cs' | 'warehouse' | 'finance' | 'dispatch' | 'admin'
+  role: 'customer' | 'cs' | 'warehouse' | 'finance' | 'dispatch' | 'technician' | 'admin'
   note?: string
 }
 
@@ -116,6 +116,42 @@ export const api = {
   runAll: () => api.post<any>('/drill/run-all'),
   drillRuns: () => api.get<any[]>('/drill/runs'),
   whatifB: () => api.get<any>('/drill/whatif/protocol-b'),
+
+  // ------------------------------------------------------------ 保内维修 / 修复保障
+  repair: {
+    modules: () => api.get<any[]>('/repair/modules'),
+    compatibility: () => api.get<any[]>('/repair/compatibility'),
+    addCompatibility: (body: any) => api.post('/repair/compatibility', body),
+    apply: (body: any) => api.post('/repair/repairs', body),
+    list: (status?: string) => api.get<any[]>(`/repair/repairs${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+    detail: (id: string) => api.get<any>(`/repair/repairs/${id}`),
+    csCheck: (id: string, decision: 'PASS' | 'REJECT', note?: string) =>
+      api.post(`/repair/repairs/${id}/cs-check`, { decision, note }),
+    supplement: (id: string, symptoms: any[], image_note: string) =>
+      api.post(`/repair/repairs/${id}/supplement`, { symptoms, image_note }),
+    diagnose: (id: string, diagnoses: any[]) => api.post(`/repair/repairs/${id}/diagnose`, { diagnoses }),
+    protocol: (id: string, body: any) => api.post(`/repair/repairs/${id}/protocol`, body),
+    shopReturn: (id: string, body: any) => api.post(`/repair/repairs/${id}/shop-return`, body),
+    shopRepair: (id: string, body: any) => api.post(`/repair/repairs/${id}/shop-repair`, body),
+    confirm: (id: string, ts: string, note?: string) => api.post(`/repair/repairs/${id}/confirm`, { ts, note }),
+    moduleShip: (id: string, body: any) => api.post(`/repair/repairs/${id}/module-ship`, body),
+    selfInstall: (id: string, body: any) => api.post(`/repair/repairs/${id}/self-install`, body),
+    remoteVerify: (id: string, body: any) => api.post(`/repair/repairs/${id}/remote-verify`, body),
+    openDispute: (id: string, dispute_type: string, report: string) =>
+      api.post(`/repair/repairs/${id}/disputes`, { dispute_type, report }),
+    takeover: (id: string, note?: string) => api.post(`/repair/repairs/${id}/takeover`, { note }),
+    approveReturn: (id: string, note?: string) => api.post(`/repair/repairs/${id}/approve-return`, { note }),
+    resolveDispute: (id: string, decision: 'RESOLVED' | 'REJECTED', note: string) =>
+      api.post(`/repair/repairs/${id}/resolve-dispute`, { decision, note }),
+    guarantees: () => api.get<any[]>('/repair/guarantees'),
+    fileClaim: (guaranteeId: string, reported_symptom: string) =>
+      api.post(`/repair/guarantees/${guaranteeId}/claims`, { reported_symptom }),
+    decideClaim: (claimId: string, body: any) => api.post(`/repair/claims/${claimId}/decide`, body),
+    moduleHistory: (module_id?: string, sku_key?: string) =>
+      api.get(`/repair/module-history${module_id ? `?module_id=${encodeURIComponent(module_id)}` : sku_key ? `?sku_key=${encodeURIComponent(sku_key)}` : ''}`),
+    workbench: () => api.get<any>('/repair/workbench'),
+    reconcile: () => api.get<any>('/repair/reconcile'),
+  },
 }
 
 // ------------------------------------------------------------ 格式化
@@ -182,4 +218,49 @@ export const ACTION_LABEL: Record<string, string> = {
   REFUND_PAID_VIA_QUERY: '按退款号查询确认', REFUND_PAY_FAILED: '退款失败',
   REPLACEMENT_SHIP: '替换件真实发货', REPLACEMENT_DELIVERED: '替换件妥投', RMA_COMPLETED: '售后办结',
   CUSTOMER_REQUEST_REFUND: '顾客请求退款', ADJUSTMENT_REVIEW: '调整审批', ADJUSTMENT_REFUND_PAID: '调整退款付款',
+}
+
+// ------------------------------------------------------------ 保内维修字典
+
+export const REPAIR_STATUS_LABEL: Record<string, { label: string; tone: string }> = {
+  DIAGNOSIS_PENDING: { label: '待客服核购买/本体编号', tone: 'blue' },
+  AWAIT_TECH_DIAGNOSIS: { label: '待技师诊断确认', tone: 'blue' },
+  NEED_SUPPLEMENT: { label: '待顾客补证（不猜故障）', tone: 'amber' },
+  DIAGNOSED_READY: { label: '诊断确认·待定交付协议', tone: 'violet' },
+  AWAIT_RETURN: { label: '整件寄回·待顾客交寄', tone: 'cyan' },
+  SHOP_REPAIRING: { label: '店内维修中', tone: 'cyan' },
+  SHOP_REPAIR_DONE: { label: '店内修完·待确认', tone: 'amber' },
+  MODULE_RESERVING: { label: '模块预留处理中', tone: 'blue' },
+  WAIT_MODULE_STOCK: { label: '模块缺货·等待队列', tone: 'amber' },
+  AWAIT_MODULE_SHIP: { label: '模块待寄出', tone: 'violet' },
+  MODULE_DELIVERED_PENDING_INSTALL: { label: '模块已签收·待安装检查', tone: 'amber' },
+  AWAIT_REMOTE_VERIFY: { label: '待技师远程核验', tone: 'cyan' },
+  SELF_CHECK_FAILED: { label: '自助失败·待技师接管', tone: 'red' },
+  TAKEN_OVER: { label: '已技师接管', tone: 'orange' },
+  REPAIRED: { label: '已修复确认（保障起算）', tone: 'green' },
+  CANCELLED: { label: '已取消', tone: 'gray' },
+  REJECTED: { label: '客服驳回', tone: 'red' },
+  CLOSED_OUT_OF_SCOPE: { label: '超范围关闭', tone: 'gray' },
+}
+
+export const REPAIR_PROTOCOL_LABEL: Record<string, string> = {
+  RETURN_TO_SHOP: '整件寄回·技师拆装检查',
+  MODULE_SELF_SERVICE: '寄获批模块·顾客按指引自助更换',
+}
+
+export const REPAIR_PHASE_LABEL: Record<string, string> = {
+  DIAGNOSIS: '诊断检查', SHOP_INBOUND: '到店核验', SHOP_REPAIR: '店内维修检查',
+  CUSTOMER_INSTALL: '顾客安装检查', REMOTE_VERIFY: '远程核验',
+}
+
+export const REPAIR_DISPUTE_LABEL: Record<string, string> = {
+  SELF_INSTALL_FAIL: '自助装不上', WRONG_MODULE: '配件错号', BODY_DAMAGED: '本体已损坏',
+  SHOP_VS_CUSTOMER: '店内检查与顾客体验相反', CONFIRMATION_LOST: '确认丢失',
+}
+
+export const REPAIR_FUND_LABEL: Record<string, { label: string; tone: string }> = {
+  NORMAL: { label: '正常', tone: 'gray' },
+  HELD: { label: '资金保护中（未核不结束退款占用/不扣款）', tone: 'red' },
+  RELEASED: { label: '已核查解除保护', tone: 'green' },
+  CHARGED: { label: '已扣款', tone: 'orange' },
 }

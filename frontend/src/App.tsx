@@ -12,12 +12,15 @@ import Finance from './pages/Finance'
 import Dispatch from './pages/Dispatch'
 import Drill from './pages/Drill'
 import Pending from './pages/Pending'
+import Repair from './pages/Repair'
+import RepairDetailPage from './pages/RepairDetail'
 
 const NAV = [
   { to: '/shop', label: '商城/订单', roles: ['customer', 'admin'] },
   { to: '/apply', label: '申请售后', roles: ['customer', 'admin'] },
   { to: '/commitment', label: '承诺说明', roles: 'all' as const },
   { to: '/my-rmas', label: '我的售后', roles: ['customer'] },
+  { to: '/repair', label: '保内维修', roles: 'all' as const },
   { to: '/cs', label: '客服处理', roles: ['cs', 'admin'] },
   { to: '/warehouse', label: '仓检差异', roles: ['warehouse', 'admin'] },
   { to: '/finance', label: '财务退款', roles: ['finance', 'cs', 'admin'] },
@@ -49,7 +52,7 @@ function Shell() {
         <div className="top-user">
           <div className="who">
             {user.name}
-            <small>{user.role === 'customer' ? '顾客' : { cs: '客服', warehouse: '仓管', finance: '财务', dispatch: '补发岗', admin: '管理员' }[user.role] || user.role} · {user.username}</small>
+            <small>{user.role === 'customer' ? '顾客' : { cs: '客服', warehouse: '仓管', finance: '财务', dispatch: '补发岗', technician: '技师', admin: '管理员' }[user.role] || user.role} · {user.username}</small>
           </div>
           <div className="avatar">{user.name.slice(0, 1)}</div>
           <button className="btn-logout" onClick={() => { logout(); nav('/login') }}>退出</button>
@@ -62,6 +65,8 @@ function Shell() {
           <Route path="/commitment" element={<Commitment />} />
           <Route path="/my-rmas" element={<MyRmas />} />
           <Route path="/rma/:id" element={<RmaDetailPage />} />
+          <Route path="/repair" element={<Repair />} />
+          <Route path="/repair/:id" element={<RepairDetailPage />} />
           <Route path="/cs" element={<CsWorkspace />} />
           <Route path="/warehouse" element={<Warehouse />} />
           <Route path="/finance" element={<Finance />} />

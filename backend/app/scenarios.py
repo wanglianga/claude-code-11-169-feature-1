@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from . import db, domain
+from .scenario_common import Script, ensure_users, _shipment_id
 
 # 剧本固定日历锚点见 domain.scn_ts（2026-12-01 起）
 
@@ -27,28 +28,6 @@ SCENARIO_KEYS = [
 ]
 
 
-class Script:
-    def __init__(self, key: str, title: str, desc: str):
-        self.key = key
-        self.title = title
-        self.desc = desc
-        self.trace: list[dict[str, Any]] = []
-        self.checks: list[dict[str, Any]] = []
-
-    def log(self, ts: str, action: str, detail: Any = None, ok: bool = True) -> None:
-        self.trace.append({"seq": len(self.trace) + 1, "ts": ts, "action": action,
-                           "detail": detail if detail is not None else {}, "ok": ok})
-
-    def check(self, name: str, ok: bool, detail: Any = None) -> None:
-        self.checks.append({"name": name, "ok": bool(ok), "detail": detail if detail is not None else {}})
-
-    def result(self, final: dict[str, Any], ok: bool | None = None) -> dict[str, Any]:
-        all_ok = all(c["ok"] for c in self.checks) if self.checks else True
-        return {"key": self.key, "title": self.title, "description": self.desc,
-                "protocol": "APPROVE_RESERVE_V1", "trace": self.trace, "checks": self.checks,
-                "final": final, "ok": all_ok if ok is None else (all_ok and ok)}
-
-
 def purge_tag(tag: str) -> None:
     """重跑同一剧本前清理该 tag 的全部演算数据（确定性 ID + run_id 标记）。"""
     with db.txn() as conn:
@@ -61,16 +40,6 @@ def purge_tag(tag: str) -> None:
             except Exception:
                 pass
         conn.execute("DELETE FROM drill_runs WHERE scenario_key=?", (tag,))
-
-
-def ensure_users(ids: list[tuple[str, str, str]]) -> None:
-    pw = db.hash_password("demo123")
-    with db.txn() as conn:
-        for uid, username, name in ids:
-            conn.execute(
-                "INSERT OR IGNORE INTO users(id,username,password_hash,name,role,note) VALUES(?,?,?,?, 'customer','剧本演员')",
-                (uid, username, pw, name),
-            )
 
 
 def make_sku(tag: str, sku: str, title: str, spec: str, price_fen: int, stock: int,
@@ -224,14 +193,6 @@ def scenario_canonical() -> dict[str, Any]:
              "rma_B": domain.rma_detail("RMA-CANON-B")["status"],
              "order_C": c_order["status"], "order_D": d_order["status"]}
     return s.result(final)
-
-
-def _shipment_id(rma_id: str, tracking: str) -> str:
-    d = domain.rma_detail(rma_id)
-    for sh in d["shipments"]:
-        if sh["tracking_no"] == tracking:
-            return sh["id"]
-    raise RuntimeError(f"shipment {tracking} not found for {rma_id}")
 
 
 # ================================================================ 2. 拆包少件（两件各50，只退合格1件→50）
@@ -849,3 +810,13 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
     with db.txn() as conn:
         rows = conn.execute("SELECT id,scenario_key,started_at,finished_at,ok,summary FROM drill_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return db.rows_to_dicts(rows)
+
+
+# ---------------------------------------------------------------- 保内维修剧本并入统一调度
+# 放在文件末尾：此时 Script/ensure_users/_shipment_id 均已定义，repair_scenarios 反向导入不会循环。
+from . import repair_scenarios as _repair_scenarios  # noqa: E402
+
+REPAIR_SCENARIO_KEYS = list(_repair_scenarios.REPAIR_SCENARIO_KEYS)
+SCENARIO_KEYS = SCENARIO_KEYS + REPAIR_SCENARIO_KEYS
+RUNNERS.update(_repair_scenarios.REPAIR_RUNNERS)
+META.update(_repair_scenarios.REPAIR_META)

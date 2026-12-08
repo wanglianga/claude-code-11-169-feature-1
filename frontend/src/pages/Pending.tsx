@@ -17,6 +17,7 @@ export default function Pending() {
 
   if (loading) return <Loading />
   const c = wb?.counts || {}
+  const rc = wb?.repair_counts || {}
   const cards = [
     { label: '客服待核资格', n: c.cs, to: '/cs', tone: 'blue' },
     { label: '顾客待交寄/待选择', n: c.customer_wait, to: '/my-rmas', tone: 'amber' },
@@ -27,6 +28,10 @@ export default function Pending() {
     { label: '资金调整待审批/付款', n: c.money_adjust, to: '/finance', tone: 'violet' },
     { label: '替换待补发', n: c.dispatch, to: '/dispatch', tone: 'green' },
     { label: '替换在途待妥投', n: c.replacement_in_transit, to: '/dispatch', tone: 'cyan' },
+    { label: '维修·待技师诊断', n: rc.diagnosis_queue ?? 0, to: '/repair', tone: 'blue' },
+    { label: '维修·待顾客补证', n: rc.supplement_queue ?? 0, to: '/repair', tone: 'amber' },
+    { label: '维修·自助失败/接管', n: rc.self_failed ?? 0, to: '/repair', tone: 'red' },
+    { label: '维修·保障复核待核', n: rc.claim_queue ?? 0, to: '/repair', tone: 'violet' },
   ]
 
   return (
@@ -120,7 +125,7 @@ export default function Pending() {
           </div>
         </div>
         <div className="notice notice-info mt-12">
-          想看完整闭环演示？<a onClick={() => nav('/drill')}>演练中心</a> 提供 10 个可重复运行的剧本，覆盖题目要求的全部异常与对账场景。
+          想看完整闭环演示？<a onClick={() => nav('/drill')}>演练中心</a> 提供 17 个可重复运行的剧本（10 退换货 + 7 保内维修），覆盖题目要求的全部异常与对账场景。
           当前登录：{user?.name}（{user?.role}）；切换账号请退出后使用登录页一键填充。
         </div>
         <p className="tiny">队列数据时间戳示例：{fmtTime(new Date().toISOString())}（页面以服务端数据为准）</p>

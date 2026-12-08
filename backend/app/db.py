@@ -315,7 +315,260 @@ CREATE INDEX IF NOT EXISTS idx_ledger_sku ON stock_ledger(sku_key);
 CREATE INDEX IF NOT EXISTS idx_waitlist_sku ON waitlist(sku_key, status);
 CREATE INDEX IF NOT EXISTS idx_reservations_rma ON reservations(rma_id);
 CREATE INDEX IF NOT EXISTS idx_refunds_rma ON refunds(rma_id);
+
+-- ============================================================ 保内维修 / 修复保障域
+-- 可拆换模块目录：模块清单、诊断现象、检查步骤、自助指引（无电无工具边界在此声明）
+CREATE TABLE IF NOT EXISTS repair_modules (
+    module_id TEXT PRIMARY KEY,                 -- 如 M-CLIP（卡扣）、M-BOX（收纳盒本体）
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,                     -- CLIP|BOX|HINGE|ELECTRIC...
+    applies_model TEXT NOT NULL,               -- 适用商品型号
+    needs_power INTEGER NOT NULL DEFAULT 0,     -- 1=需通电/电器类，本平台不承接其维修
+    needs_tools INTEGER NOT NULL DEFAULT 0,     -- 1=需专用工具，不支持无工具自助
+    safety_sensitive INTEGER NOT NULL DEFAULT 0,-- 1=安全敏感，禁止自助、仅整件寄回评估
+    self_service_allowed INTEGER NOT NULL DEFAULT 0, -- 是否允许顾客按指引自行更换
+    weight_gram INTEGER NOT NULL DEFAULT 0,    -- 单个模块重量（卡扣 10g）
+    diagnosis_phenomena TEXT,                   -- JSON：结构化诊断现象 [{code,desc}]
+    check_steps TEXT,                           -- JSON：检查步骤 [{code,desc,required}]
+    install_steps TEXT,                         -- JSON：自助安装指引 [{seq,text}]
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'ACTIVE'      -- ACTIVE|DISCONTINUED
+);
+
+-- 模块替代的获批兼容关系（同型号不同批次/获准替代模块；未经批准不得替代）
+CREATE TABLE IF NOT EXISTS module_compatibility (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    from_module_id TEXT NOT NULL,
+    from_sku_key TEXT NOT NULL,                 -- 原待修模块批次 SKU
+    to_module_id TEXT NOT NULL,
+    to_sku_key TEXT NOT NULL,                   -- 获批用于替代的模块批次 SKU
+    scope_note TEXT,
+    approver_id TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'APPROVED'    -- APPROVED|REVOKED
+);
+
+-- 维修单：绑定原商品具体件与本体编号；一个主要维修组织，两种交付协议（非两套路线）
+CREATE TABLE IF NOT EXISTS repairs (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    customer_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    unit_id TEXT NOT NULL,                      -- 原商品具体件（每次修复绑定原商品）
+    product_serial TEXT NOT NULL,               -- 客服核验的本体编号
+    sku_key TEXT NOT NULL,                     -- 原商品 SKU
+    rma_id TEXT,                                -- 关联原售后案件（如原件曾退款/退换）
+    repair_org TEXT NOT NULL,                   -- 唯一主要维修组织
+    warranty_scope TEXT NOT NULL DEFAULT 'IN_WARRANTY', -- IN_WARRANTY|OUT_OF_WARRANTY
+    title TEXT,
+    status TEXT NOT NULL,                       -- 见 repair.py REPAIR_STATES
+    customer_symptoms TEXT,                     -- 顾客结构化现象 JSON
+    image_note TEXT,                            -- 图片说明（无真实文件，演练用文字说明）
+    proof_complete INTEGER NOT NULL DEFAULT 0, -- 结构化现象/图片说明是否齐全；不全须补证
+    pending_proof_note TEXT,
+    cs_actor_id TEXT,
+    cs_checked_at TEXT,
+    cs_note TEXT,
+    technician_id TEXT,                         -- 责任技师（自助失败也由其接管）
+    diagnosed_at TEXT,
+    diagnosis_note TEXT,
+    delivery_protocol TEXT,                     -- RETURN_TO_SHOP|MODULE_SELF_SERVICE
+    protocol_decided_at TEXT,
+    protocol_decided_by TEXT,
+    capability_confirmed INTEGER NOT NULL DEFAULT 0, -- 顾客明确愿意且有能力自助
+    capability_note TEXT,
+    completed_at TEXT,                          -- 修复确认时刻（保障起算点，不是寄出日）
+    completion_note TEXT,
+    takeover_from_repair_id TEXT,               -- 自助失败后技师接管的新维修单指向原单
+    fund_state TEXT NOT NULL DEFAULT 'NORMAL', -- NORMAL|HELD|RELEASED|CHARGED（未核前不结束退款占用/不扣款）
+    fund_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT
+);
+
+-- 技师据结构化现象确认的待修模块（确认不全须补证，不得自动猜故障）
+CREATE TABLE IF NOT EXISTS repair_diagnoses (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,
+    module_id TEXT NOT NULL,                  -- 待修模块目录项
+    expected_sku_key TEXT,                    -- 拟用替换模块 SKU（批次）
+    phenomenon_code TEXT NOT NULL,
+    phenomenon_desc TEXT,
+    image_note TEXT,
+    check_findings TEXT,                      -- JSON 检查所见
+    compatibility_id TEXT,                    -- 使用替代时指向获批兼容关系
+    status TEXT NOT NULL,                     -- PROPOSED|CONFIRMED|NEED_SUPPLEMENT
+    technician_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    confirmed_at TEXT,
+    supplement_reason TEXT
+);
+
+CREATE TABLE IF NOT EXISTS repair_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repair_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    actor_id TEXT,
+    role TEXT,
+    action TEXT NOT NULL,
+    detail TEXT,
+    run_id TEXT
+);
+
+-- 模块预留：维修模块从可售桶的承诺性占用（与换货预留同桶不同账，独立状态机）
+CREATE TABLE IF NOT EXISTS repair_reservations (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,
+    diagnosis_id TEXT NOT NULL,
+    module_id TEXT NOT NULL,
+    sku_key TEXT NOT NULL,
+    qty INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL,                     -- ACTIVE|WAITING|RELEASED|CONSUMED
+    created_at TEXT NOT NULL,
+    activated_at TEXT,
+    released_at TEXT,
+    consumed_at TEXT
+);
+
+-- 每次修复的实际用件（绑定维修单、模块、批次与实际安装人）
+CREATE TABLE IF NOT EXISTS repair_parts (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,
+    reservation_id TEXT,
+    module_id TEXT NOT NULL,
+    sku_key TEXT NOT NULL,
+    batch_no TEXT,
+    qty INTEGER NOT NULL DEFAULT 1,
+    install_type TEXT NOT NULL,               -- SHOP_TECHNICIAN|CUSTOMER_SELF
+    installer_id TEXT NOT NULL,
+    used_at TEXT NOT NULL,
+    note TEXT
+);
+
+-- 推进日历：每一程/店内修/顾客安装的真实时长与重量，完成时刻与累计运输重量据此算出
+CREATE TABLE IF NOT EXISTS repair_calendar_entries (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,
+    leg TEXT NOT NULL,                        -- CUSTOMER_TO_SHOP|SHOP_REPAIR|SHOP_TO_CUSTOMER|MODULE_OUTBOUND|CUSTOMER_INSTALL
+    label TEXT NOT NULL,
+    start_ts TEXT,
+    end_ts TEXT,
+    duration_days REAL NOT NULL DEFAULT 0,    -- 顾客半日 = 0.5
+    weight_gram INTEGER NOT NULL DEFAULT 0,  -- 该程实际运输本体/模块重量
+    packaging_gram INTEGER NOT NULL DEFAULT 0,-- 包装另记，不计入运输本体重量
+    customer_labor_hours REAL NOT NULL DEFAULT 0, -- 顾客操作工时（不得记为服务零成本）
+    actor_id TEXT,
+    note TEXT
+);
+
+-- 实际检查 / 安装检查动作：配件签收不等于完成，检查全部 PASS 才可确认修复
+CREATE TABLE IF NOT EXISTS repair_checks (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,
+    phase TEXT NOT NULL,                      -- DIAGNOSIS|SHOP_INBOUND|SHOP_REPAIR|CUSTOMER_INSTALL|REMOTE_VERIFY
+    step_code TEXT NOT NULL,
+    step_desc TEXT,
+    result TEXT NOT NULL DEFAULT 'PENDING',   -- PENDING|PASS|FAIL
+    evidence_note TEXT,
+    actor_id TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+
+-- 异议：装不上/错号/本体损坏/店内检查与顾客体验相反；原技师不得自行改掉顾客反馈
+CREATE TABLE IF NOT EXISTS repair_disputes (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,
+    dispute_type TEXT NOT NULL,               -- SELF_INSTALL_FAIL|WRONG_MODULE|BODY_DAMAGED|SHOP_VS_CUSTOMER|CONFIRMATION_LOST
+    customer_report TEXT NOT NULL,
+    report_ts TEXT NOT NULL,
+    original_technician_id TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING',   -- PENDING|TAKEN_OVER|RETURN_APPROVED|RESOLVED|REJECTED
+    handler_id TEXT,                          -- 必须不同于原技师
+    resolution_note TEXT,
+    fund_protected INTEGER NOT NULL DEFAULT 1,-- 未核前保护原尝试：不提前结束退款占用、不再扣款
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
+-- 修复保障：同一模块自修复确认起 30 日内同症状可申请复核
+CREATE TABLE IF NOT EXISTS repair_guarantees (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    repair_id TEXT NOT NULL,                  -- 出具保障的修复单
+    customer_id TEXT NOT NULL,
+    unit_id TEXT NOT NULL,
+    product_serial TEXT NOT NULL,
+    module_id TEXT NOT NULL,
+    sku_key TEXT NOT NULL,
+    phenomenon_code TEXT NOT NULL,            -- 同症状候选指纹
+    confirmed_at TEXT NOT NULL,               -- 起算点 = 修复确认时刻
+    window_days INTEGER NOT NULL DEFAULT 30,
+    expire_at TEXT NOT NULL,                  -- 含第 30 日
+    status TEXT NOT NULL DEFAULT 'ACTIVE'     -- ACTIVE|CLAIMED|CLOSED
+);
+
+-- 再次报修/复核申请：同症状仅是候选，技师须核实际问题；其他模块故障另认范围
+CREATE TABLE IF NOT EXISTS repair_guarantee_claims (
+    id TEXT PRIMARY KEY,
+    run_id TEXT,
+    guarantee_id TEXT NOT NULL,
+    repair_id TEXT,                           -- 受理后新开的维修单
+    reported_symptom TEXT NOT NULL,
+    same_symptom_candidate INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'PENDING',   -- PENDING|ACCEPTED_RECHECK|OTHER_SCOPE|REJECTED
+    technician_id TEXT,
+    verdict TEXT,                             -- SAME_SYMPTOM_CONFIRMED|OTHER_MODULE_FAULT|OUT_OF_WINDOW|NOT_RELATED
+    verdict_note TEXT,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_repairs_customer ON repairs(customer_id);
+CREATE INDEX IF NOT EXISTS idx_repairs_status ON repairs(status);
+CREATE INDEX IF NOT EXISTS idx_repair_events ON repair_events(repair_id);
+CREATE INDEX IF NOT EXISTS idx_repair_parts ON repair_parts(repair_id);
+CREATE INDEX IF NOT EXISTS idx_repair_checks ON repair_checks(repair_id);
+CREATE INDEX IF NOT EXISTS idx_repair_guarantee_unit ON repair_guarantees(unit_id);
+CREATE INDEX IF NOT EXISTS idx_repair_resv ON repair_reservations(repair_id);
 """
+
+
+# 既有表的增量列（旧库轻量迁移；新库由 CREATE TABLE 后的 ALTER 兜底，IF NOT EXISTS 不支持列级判断）
+_ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+    "products": [
+        ("is_repair_module", "INTEGER NOT NULL DEFAULT 0"),
+        ("module_id", "TEXT"),
+        ("batch_no", "TEXT"),
+        ("weight_gram", "INTEGER NOT NULL DEFAULT 0"),
+        ("packaging_gram", "INTEGER NOT NULL DEFAULT 0"),
+    ],
+    "order_units": [
+        ("serial_no", "TEXT"),
+    ],
+    "shipments": [
+        ("repair_id", "TEXT"),
+        ("weight_gram", "INTEGER NOT NULL DEFAULT 0"),
+        ("packaging_gram", "INTEGER NOT NULL DEFAULT 0"),
+        ("transit_days", "INTEGER NOT NULL DEFAULT 0"),
+    ],
+}
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    for table, cols in _ADDED_COLUMNS.items():
+        existing = {r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+        for name, decl in cols:
+            if name not in existing:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 def connect() -> sqlite3.Connection:
@@ -347,6 +600,7 @@ def init_db() -> None:
     c = connect()
     try:
         c.executescript(SCHEMA)
+        _migrate(c)
         c.commit()
         if c.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] == 0:
             seed(c)
@@ -367,6 +621,7 @@ def reset_database() -> None:
             c.execute(f"DROP TABLE IF EXISTS {t}")
         c.commit()
         c.executescript(SCHEMA)
+        _migrate(c)
         seed(c)
         c.commit()
     finally:
@@ -385,6 +640,8 @@ def seed(c: sqlite3.Connection) -> None:
         ("u_li", "wh02", pw, "李复核", "warehouse", "仓检争议复核（非原经办）"),
         ("u_qian", "fin01", pw, "钱进", "finance", "财务：退款"),
         ("u_zhao", "dp01", pw, "赵发", "dispatch", "补发岗：真实发货"),
+        ("u_zhou", "tech01", pw, "周技师", "technician", "技师：诊断确认、店内修、安装检查、远程核验、自助失败接管"),
+        ("u_wu", "tech02", pw, "吴复核", "technician", "技师·异议处理人（不得是原经办技师）"),
         ("u_admin", "admin", pw, "管理员", "admin", "演练管理 / 重置"),
     ]
     c.executemany("INSERT INTO users(id,username,password_hash,name,role,note) VALUES(?,?,?,?,?,?)", users)
@@ -409,6 +666,71 @@ def seed(c: sqlite3.Connection) -> None:
             (ts, sku, stock, stock, stock, "seed:" + sku),
         )
 
+    # ---- 保内维修商品：无电、无工具即可换卡扣的小收纳盒；整件 1000g，卡扣每个 10g ----
+    sb_skus = [
+        # sku_key, 模块/商品, 标题, 规格, 单价, 在库, module_id, 批次, 单件重, 包装重
+        ("P-SB-MINI", "P-SB-MINI", "SB-MINI", "巧纳小收纳盒", "标准款 · 雾蓝（整件，含4枚卡扣）", 6900, 6,
+         None, None, 1000, 120),
+        ("M-CLIP-A", "M-CLIP", "SB-MINI", "替换卡扣模块", "批次 B2026A · 原批次卡扣（10g/枚）", 400, 40,
+         "M-CLIP", "B2026A", 10, 6),
+        ("M-CLIP-B", "M-CLIP", "SB-MINI", "替换卡扣模块", "批次 B2026B · 新批次卡扣（10g/枚，已获兼容批准）", 400, 30,
+         "M-CLIP", "B2026B", 10, 6),
+        ("M-CLIP-X", "M-CLIP", "SB-MINI", "卡扣（错号样例）", "规格不符卡扣·未获兼容批准（10g/枚，演练拒绝替代用）", 400, 8,
+         "M-CLIP", "B-NOPE", 10, 6),
+    ]
+    for sku, pid, model, title, spec, price, stock, mod_id, batch, weight, pack in sb_skus:
+        c.execute(
+            "INSERT INTO products(sku_key,product_id,model,title,spec_name,list_price_fen,stock_on_hand,stock_reserved,"
+            "stock_quarantine,is_repair_module,module_id,batch_no,weight_gram,packaging_gram,run_id)"
+            " VALUES(?,?,?,?,?,?,?,0,0,?,?,?,?,?,'seed')",
+            (sku, pid, model, title, spec, price, stock, 1 if mod_id else 0, mod_id, batch, weight, pack),
+        )
+        c.execute(
+            "INSERT INTO stock_ledger(ts,sku_key,delta_on_hand,delta_reserved,delta_quarantine,"
+            "balance_on_hand,balance_reserved,balance_quarantine,reason,ref_type,ref_id,actor_id,note,run_id)"
+            " VALUES(?,?,?,0,0,?,?,0,'OPENING_BALANCE','seed',?,'system','期初库存（含维修模块）','seed')",
+            (ts, sku, stock, stock, stock, "seed:" + sku),
+        )
+
+    # ---- 维修模块目录：模块清单、诊断现象、检查步骤、自助安装指引（无电无工具边界）----
+    import json as _json
+    clip_module = (
+        "M-CLIP", "替换卡扣模块", "CLIP", "SB-MINI", 0, 0, 0, 1, 10,
+        _json.dumps([
+            {"code": "CLIP_LOOSE", "desc": "卡扣松动，盒盖扣合后自行弹开"},
+            {"code": "CLIP_BROKEN", "desc": "卡扣断裂/缺角，无法扣合"},
+            {"code": "CLIP_MISSING", "desc": "卡扣缺失，盒体上未见该卡扣"},
+        ], ensure_ascii=False),
+        _json.dumps([
+            {"code": "LOOK", "desc": "肉眼检查四个卡扣位是否有断裂、缺角或缺失", "required": 1},
+            {"code": "PRESS", "desc": "轻按每个卡扣确认回弹（无需工具、无需通电）", "required": 1},
+            {"code": "CLOSE", "desc": "合上盒盖验证能否正常扣合保持", "required": 1},
+            {"code": "PHOTO", "desc": "对故障卡扣位拍照并在申请中用文字说明现象", "required": 1},
+        ], ensure_ascii=False),
+        _json.dumps([
+            {"seq": 1, "text": "打开盒盖，找到故障卡扣位，确认新卡扣编号与原卡扣一致"},
+            {"seq": 2, "text": "徒手将旧卡扣沿卡槽向外推出取下（无工具、无电）"},
+            {"seq": 3, "text": "把获批替换卡扣沿卡槽推入到底，听到轻响即到位"},
+            {"seq": 4, "text": "开合盒盖三次确认扣合牢固，回填安装检查并上传/说明照片"},
+        ], ensure_ascii=False),
+        "仅承接无电、无工具的机械卡扣更换；电器或安全敏感维修不在本平台范围",
+    )
+    c.execute(
+        "INSERT INTO repair_modules(module_id,title,category,applies_model,needs_power,needs_tools,safety_sensitive,"
+        "self_service_allowed,weight_gram,diagnosis_phenomena,check_steps,install_steps,note,status)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?, 'ACTIVE')", clip_module)
+
+    # 同型号不同批次卡扣的获批兼容关系（M-CLIP-A ⇄ M-CLIP-B）；M-CLIP-X 未获批准
+    now = now_iso()
+    c.execute(
+        "INSERT INTO module_compatibility(id,run_id,from_module_id,from_sku_key,to_module_id,to_sku_key,scope_note,approver_id,approved_at,status)"
+        " VALUES('MC-SEED-AB','seed','M-CLIP','M-CLIP-A','M-CLIP','M-CLIP-B',"
+        "'同型号 SB-MINI 卡扣跨批次 B2026A→B2026B，材质与尺寸经质检等效，批准替代','u_admin',?, 'APPROVED')", (now,))
+    c.execute(
+        "INSERT INTO module_compatibility(id,run_id,from_module_id,from_sku_key,to_module_id,to_sku_key,scope_note,approver_id,approved_at,status)"
+        " VALUES('MC-SEED-BA','seed','M-CLIP','M-CLIP-B','M-CLIP','M-CLIP-A',"
+        "'同型号跨批次反向替代同样获批','u_admin',?, 'APPROVED')", (now,))
+
     def order(oid, uid, payment_no, created, paid, delivered, proof, lines):
         total = sum(price * qty for _, _, price, qty, _ in lines)
         c.execute(
@@ -431,9 +753,9 @@ def seed(c: sqlite3.Connection) -> None:
             for i in range(1, qty + 1):
                 uid_unit = f"U-{line_id}-{i}"
                 c.execute(
-                    "INSERT INTO order_units(id,line_id,order_id,sku_key,unit_no,status,current_rma_id,run_id)"
-                    " VALUES(?,?,?,?,?, 'DELIVERED',NULL,'seed')",
-                    (uid_unit, line_id, oid, sku, f"{unit_prefix}-{i:04d}"),
+                    "INSERT INTO order_units(id,line_id,order_id,sku_key,unit_no,status,current_rma_id,serial_no,run_id)"
+                    " VALUES(?,?,?,?,?, 'DELIVERED',NULL,?, 'seed')",
+                    (uid_unit, line_id, oid, sku, f"{unit_prefix}-{i:04d}", f"SN-{unit_prefix}-{i:04d}"),
                 )
 
     order(
@@ -456,6 +778,16 @@ def seed(c: sqlite3.Connection) -> None:
     order(
         "O-SEED-005", "u_he", "PAY-SEED-005", iso_days_ago(8, 9), iso_days_ago(8, 9), iso_days_ago(5, 16), None,
         [("L-SEED-005", "P-MC-M2-BLK", 12900, 1, "M2BLK")],
+    )
+    # 保内维修入口商品：林晓的小收纳盒（无电、无工具换卡扣），已交付 6 天，在 30 日保障/保内范围
+    order(
+        "O-SEED-006", "u_lin", "PAY-SEED-006", iso_days_ago(8, 9), iso_days_ago(8, 9), iso_days_ago(6, 10), None,
+        [("L-SEED-006", "P-SB-MINI", 6900, 1, "SBMINI")],
+    )
+    # 何雨的收纳盒：交付已久（超整件保内窗口的边界样例，但模块保障按各次修复确认起算）
+    order(
+        "O-SEED-007", "u_he", "PAY-SEED-007", iso_days_ago(40, 9), iso_days_ago(40, 9), iso_days_ago(38, 10), None,
+        [("L-SEED-007", "P-SB-MINI", 6900, 1, "SBMINI2")],
     )
 
 

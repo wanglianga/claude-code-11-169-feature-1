@@ -136,6 +136,8 @@ def demo_accounts():
         {"username": "wh02", "role": "warehouse", "name": "李复核", "desc": "仓检争议非原经办复核"},
         {"username": "fin01", "role": "finance", "name": "钱进", "desc": "财务：退款发起/按号查询/调整付款"},
         {"username": "dp01", "role": "dispatch", "name": "赵发", "desc": "补发岗：替换件真实出库发货"},
+        {"username": "tech01", "role": "technician", "name": "周技师", "desc": "技师：维修诊断确认、店内修、安装检查、远程核验、自助失败接管（原经办）"},
+        {"username": "tech02", "role": "technician", "name": "吴复核", "desc": "技师·异议处理人：非原经办接管/异议核查（原技师不能自审）"},
         {"username": "admin", "role": "admin", "name": "管理员", "desc": "演练管理：补货、调整审批、重置数据"},
     ]}
 

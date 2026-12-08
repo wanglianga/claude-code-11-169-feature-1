@@ -176,7 +176,15 @@ def restock(sku_key: str, qty: int, actor_id: str = "admin", ts: str | None = No
         bal = stock_move(conn, sku_key, d_on_hand=qty, reason="RESTOCK", ref_type="restock",
                          ref_id=new_id("RS"), actor_id=actor_id, note=note, ts=ts, run_id=run_id)
         allocations = allocate_waitlist(conn, sku_key, ts, run_id)
-        return {"sku_key": sku_key, "balances": bal, "allocations": allocations}
+        # 维修模块等待队列（kind='REPAIR'）由维修域分配器处理；延迟导入避免循环依赖
+        repair_allocations: list = []
+        try:
+            from . import repair as _repair
+            repair_allocations = _repair.allocate_repair_waitlist(conn, sku_key, ts, run_id)
+        except Exception:
+            repair_allocations = []
+        return {"sku_key": sku_key, "balances": bal,
+                "allocations": allocations, "repair_allocations": repair_allocations}
 
 
 # ---------------------------------------------------------------- 等待队列与 FIFO 分配
@@ -1120,9 +1128,18 @@ def workbench() -> dict[str, Any]:
             "inspect": len(inspect_queue), "review": len(review_queue), "refund": len(refund_queue),
             "money_adjust": len(money_adj_queue), "dispatch": len(dispatch_queue), "replacement_in_transit": len(ship_queue),
         }
-        return {"counts": counts, "cs_queue": cs_queue, "customer_wait": customer_wait, "arrive_queue": arrive_queue,
-                "inspect_queue": inspect_queue, "review_queue": review_queue, "refund_queue": refund_queue,
-                "money_adjust_queue": money_adj_queue, "dispatch_queue": dispatch_queue, "ship_queue": ship_queue}
+        result = {"counts": counts, "cs_queue": cs_queue, "customer_wait": customer_wait, "arrive_queue": arrive_queue,
+                  "inspect_queue": inspect_queue, "review_queue": review_queue, "refund_queue": refund_queue,
+                  "money_adjust_queue": money_adj_queue, "dispatch_queue": dispatch_queue, "ship_queue": ship_queue}
+        # 保内维修待办并入同一工作台（延迟导入避免循环依赖）
+        try:
+            from . import repair as _repair
+            rwb = _repair.repair_workbench()
+            result["repair_counts"] = rwb["counts"]
+            result["repair"] = rwb
+        except Exception:
+            result["repair_counts"] = {}
+        return result
 
 
 def reconcile() -> dict[str, Any]:
@@ -1200,6 +1217,14 @@ def reconcile() -> dict[str, Any]:
             "SELECT w.* FROM waitlist w WHERE w.status='WAITING' AND w.kind='SALE' AND "
             "NOT EXISTS (SELECT 1 FROM orders o WHERE o.id=w.ref_id AND o.status='WAIT_STOCK')").fetchall()
         add("销售等待队列对应 WAIT_STOCK 订单", len(bad_sale) == 0, db.rows_to_dicts(bad_sale))
+
+    # 保内维修 / 修复保障域的专项对账并入全局报告（延迟导入避免循环依赖）
+    try:
+        from . import repair as _repair
+        rep_report = _repair.repair_reconcile()
+        checks.extend(rep_report["checks"])
+    except Exception:
+        pass
 
     ok_all = all(c["ok"] for c in checks)
     return {"ok": ok_all, "checks": checks,

@@ -1,8 +1,9 @@
-# 网店售后退换货演练平台（React + TypeScript + FastAPI + SQLite）
+# 网店售后退换货 + 保内维修演练平台（React + TypeScript + FastAPI + SQLite）
 
-一个可一键启动的网店售后（退货退款 / 同款同价换货）全流程演练应用，完整落实题目要求的
+一个可一键启动的网店售后（退货退款 / 同款同价换货 / **保内维修与修复保障**）全流程演练应用，完整落实题目要求的
 **库存承诺时点协议**、角色分工、逐件验收、差异复核、按合格件原实付退款、替换真实补发、
-支付回执丢失查询、获准调整与逐项对账。承运、库存、款项全部为**本地演练端**，不接真实商店、快递或银行。
+支付回执丢失查询、获准调整与逐项对账，以及**保内维修的诊断许可、两种交付协议、模块履历、实际安装检查、
+自助失败技师接管、30 日修复保障与异议资金保护**。承运、库存、款项全部为**本地演练端**，不接真实商店、快递或银行。
 
 - 前端：React 18 + TypeScript + Vite + React Router（中文界面，角色化工作台）
 - 后端：FastAPI + Pydantic + 原生 sqlite3（WAL，`BEGIN IMMEDIATE` 写事务保证竞争安全）
@@ -62,12 +63,79 @@
 | 替换库存与真实补发 | `/dispatch` | 三桶库存、台账、等待队列、补货分配、补发发货、承运妥投、末件竞争、对账 |
 | 退款及未完事项 | `/finance`、`/pending` | 退款发起/回执丢失按号查询/幂等；资金调整审批付款；九类待办聚合 |
 | 我的售后与详情 | `/my-rmas`、`/rma/:id` | 时间线、预留状态、运单、退款、按角色开放的全部操作 |
-| 演练中心 | `/drill` | 10 个可重复运行的剧本，含轨迹与逐项断言 |
-| 登录 | `/login` | 8 个测试账号一键填充登录 |
+| **保内维修/修复保障** | `/repair`、`/repair/:id` | 维修申请、客服核购买/本体编号、技师结构化诊断、两种交付协议、模块履历、安装检查、异议接管、30 日保障复核 |
+| 演练中心 | `/drill` | 17 个可重复运行的剧本（10 退换货 + 7 保内维修），含轨迹与逐项断言 |
+| 登录 | `/login` | 10 个测试账号一键填充登录 |
 
 每个售后单详情页（`/rma/:id`，组件 `src/components/RmaPanel.tsx`）按登录角色内联开放
 补证、批准、交寄、到场、验收、复核、撤销、等待/改退款选择、退款发起与查询、调整申请、
 补发与妥投等全部操作，并展示 append-only 事件时间线。
+
+---
+
+## 2.5 保内维修 / 修复保障（本次新增子域，`backend/app/repair.py` + `repair_scenarios.py`）
+
+只承接**无电、无工具、非安全敏感**的机械模块更换——演练商品为「巧纳小收纳盒」的**替换卡扣（M-CLIP，10g/枚，
+整件 1000g）**；电器或安全敏感维修明确不在平台范围（模块目录以 `needs_power / needs_tools /
+safety_sensitive / self_service_allowed` 声明边界）。
+
+### 2.5.1 维修组织、诊断与配件身份
+
+- **一个主要维修组织**（`REPAIR-ORG-CENTRAL-V1`）。两种交付方式共用同一条状态路线，不另做一套可切换路线：
+  - `RETURN_TO_SHOP` 整件寄回：技师拆装检查、修复证据集中，但要运大件、等往返；
+  - `MODULE_SELF_SERVICE` 寄获批模块：由**明确愿意且有能力**（后端强校验 `capability_confirmed`）的顾客按无工具指引更换，
+    少运整件、较早恢复，但增加顾客操作与远程核验；**配件签收不等于完成**。
+- **客服核购买与本体编号**：申请即校验订单归属与机身本体编号（`SERIAL_MISMATCH` 拒绝），客服二次核验留痕。
+- **技师据结构化现象 + 图片说明确认待修模块**：现象码必须来自顾客提供的结构化现象、必填检查步骤全部 PASS；
+  确认不全只能 `NEED_SUPPLEMENT` 退回补证，**不自动猜故障、不预占模块**。
+- **模块替代须有获批兼容关系**：`module_compatibility` 登记跨批次批准（如 B2026A→B2026B）；
+  未获批准的 SKU 一律 `COMPAT_NOT_APPROVED` 拒绝。
+- 每次修复把**原商品具体件、实际用件（模块/批次/安装人）、检查结果**绑定落 `repair_parts`，
+  模块履历（`/repair` 模块履历 tab、`GET /api/repair/module-history`）可按模块/批次追溯配件身份。
+
+### 2.5.2 完成时刻、运输重量、顾客工时（真实日历算出，不预填）
+
+推进日历 `repair_calendar_entries` 逐程记录时长、运输本体重量、包装重量（**包装另记**）与顾客工时；
+完成时刻与累计量由真实运单/用件/检查动作计算。题目 20 个相同卡扣故障由剧本 `repair-20-clip` 分两组各 10 人演算：
+
+| 口径 | 整件寄回（每顾客） | 寄模块自助（每顾客） |
+| --- | --- | --- |
+| 运输本体 | 1000g × 去程 + 回程 | 10g 卡扣 × 单程 |
+| 时长组成 | 去程 3 日 + 店内修 1 日 + 回程 3 日 = **7 日** | 模块单程 2 日 + 顾客安装**半日** = **2.5 日** |
+| 题目 20 人口径 | 累计 **40000g**（剧本半组 10 人 = 20000g） | 累计 **200g**（剧本半组 10 枚 = 100g），包装另记 |
+| 顾客操作 | 少动手 | **半日（4 小时）如实记工时，不写成服务零成本** |
+
+剧本中自助组 10 人只有 8 人回填安装检查并通过远程核验；**另外 2 人仅模块签收、未反馈，系统保持
+「模块已签收·待安装检查」，绝不标为已修好、也不起算保障**。
+
+### 2.5.3 自助失败、异议与资金保护
+
+- 顾客自检任一 FAIL 或远程核验不通过 → `SELF_CHECK_FAILED`；顾客可就「装不上 / 配件错号 / 本体损坏 /
+  店内检查与体验相反 / 确认丢失」开异议。
+- 异议开启即 `fund_state=HELD`：**未核前不提前结束退款占用、不向顾客再扣款**，并保留原尝试与原因。
+- **原技师不能接管或自审、不能自行修改顾客反馈**（`HANDLER_CONFLICT` 403）；须由非原技师 `tech02` 接管，
+  生成指向原单的返店维修单，再经「批准返店」调整（`REPAIR_RETURN_APPROVAL`）走店内闭环，核查后才解除资金保护。
+
+### 2.5.4 30 日修复保障与再次报修
+
+- 每个实际修复模块出具一张保障单：**自「修复确认时刻」起 30 日（含第 30 日）**，起算点不是寄出日，
+  也**不重置整件原购买期限**。
+- 再次报修时「同症状」仅标记为**候选**，技师须核实际问题：同症状且在窗内 → `SAME_SYMPTOM_CONFIRMED` 受理复核；
+  第 31 日 → `OUT_OF_WINDOW`；其他模块故障 → `OTHER_MODULE_FAULT` 另认范围，不占本保障。
+- 已退款原件再申请保修时，维修单通过 `rma_id` 关联原售后案件，使实物、修复事实、保障期限与原案件彼此可解释。
+
+### 2.5.5 维修演练剧本（`backend/app/repair_scenarios.py`，并入统一 `run-all`）
+
+| 剧本 key | 对应题目验证点 | 断言 |
+| --- | --- | --- |
+| `repair-20-clip` | **20 卡扣双路径**：7 日/40000g 对照 2.5 日/200g；未反馈 2 人不标修好、顾客工时非零 | 11 |
+| `repair-cross-batch` | **同型号不同批次卡扣**：获批 B2026B 可替代，未获批 B-NOPE 拒绝 | 5 |
+| `repair-half-packet` | **只收到半套模块**：齐套守卫，故障位未全修不能确认完成 | 3 |
+| `repair-confirm-lost` | **模块已装但确认丢失**：用件已发生，缺核验不办结，补核验才起保障 | 3 |
+| `repair-refunded-warranty` | **原件已退款又申请保修**：关联原 RMA，保障不重置原购买期限 | 4 |
+| `repair-day30` | **第 30 日边界**：当天受理、次日超窗、其他模块另认范围 | 8 |
+| `repair-dispute` | **自助失败/异议/接管**：原技师冲突、资金保护、非原技师获批返店 | 7 |
+
 
 ### 演练剧本（`backend/app/scenarios.py`，均调用与 HTTP 相同的领域服务）
 
@@ -98,24 +166,29 @@
 ├── backend/
 │   ├── requirements.txt
 │   ├── pytest.ini
-│   ├── scripts/verify_e2e.py  # 对运行中服务的 42 项 HTTP 端到端验证
-│   ├── tests/                 # 13 个 pytest（剧本断言 + 领域不变量 + HTTP 流程）
+│   ├── scripts/verify_e2e.py  # 对运行中服务的 HTTP 端到端验证（退换货 + 保内维修角色流程）
+│   ├── tests/                 # 22 个 pytest（13 退换货 + 9 维修；剧本断言 + 领域不变量 + HTTP 流程）
 │   └── app/
 │       ├── main.py            # FastAPI、CORS、SPA 托管与深链接回退
-│       ├── db.py              # SQLite schema、事务、种子数据、密码哈希
+│       ├── db.py              # SQLite schema、轻量列迁移、事务、种子数据、密码哈希
 │       ├── auth.py            # HMAC 令牌与角色依赖
-│       ├── domain.py          # 全部领域服务/状态机/库存台账/退款/调整/对账
-│       ├── scenarios.py       # 10 个演练剧本与协议二纯算对照
-│       └── routers/api.py     # 全部 /api 路由
+│       ├── domain.py          # 退换货领域服务/状态机/库存台账/退款/调整/对账（含维修等待分配钩子）
+│       ├── repair.py          # 保内维修/修复保障领域服务（诊断、双协议、检查、异议、30日保障、对账）
+│       ├── scenarios.py       # 10 个退换货剧本与协议二纯算对照（末尾并入 7 个维修剧本）
+│       ├── repair_scenarios.py# 7 个保内维修/保障演练剧本
+│       ├── scenario_common.py# 剧本共享基元（Script/ensure_users/_shipment_id），避免循环导入
+│       └── routers/
+│           ├── api.py         # 退换货 /api 路由
+│           └── repair_api.py  # 保内维修 /api/repair/* 路由（26 个端点）
 └── frontend/
     ├── package.json / vite.config.ts / tsconfig.json
     └── src/
-        ├── api.ts             # 类型化 API 客户端、金额/状态字典
+        ├── api.ts             # 类型化 API 客户端、金额/状态字典（含维修命名空间与字典）
         ├── auth.tsx           # 登录态 Context
-        ├── App.tsx            # 路由与角色化导航
+        ├── App.tsx            # 路由与角色化导航（含 /repair、/repair/:id）
         ├── styles.css
-        ├── components/        # ui.tsx、RmaPanel.tsx、ScenarioView.tsx
-        └── pages/             # Login/Shop/Apply/Commitment/MyRmas/RmaDetail
+        ├── components/        # ui.tsx、RmaPanel.tsx、RepairPanel.tsx、ScenarioView.tsx
+        └── pages/             # Login/Shop/Apply/Commitment/MyRmas/RmaDetail/Repair/RepairDetail
                                # CsWorkspace/Warehouse/Finance/Dispatch/Drill/Pending
 ```
 
@@ -194,7 +267,9 @@ cd /workspace/169/frontend && /opt/node-22/bin/npm run dev
 | `wh01` | 王仓 | 仓管 | 到场登记、逐件验收（差异原经办） |
 | `wh02` | 李复核 | 仓管 | **仓检争议非原经办复核**（wh01 不能自审，后端 403） |
 | `fin01` | 钱进 | 财务 | 退款发起 / 按原退款号查询 / 调整付款 |
-| `dp01` | 赵发 | 补发岗 | 替换件真实出库发货、模拟妥投 |
+| `dp01` | 赵发 | 补发岗 | 替换件真实出库发货、模拟妥投、维修模块寄出 |
+| `tech01` | 周技师 | 技师 | 维修诊断确认、店内修、安装检查、远程核验、自助失败接管（原经办） |
+| `tech02` | 吴复核 | 技师 | **异议/接管处理人（非原经办）**：原技师不能自审，须由此账号接管核查 |
 | `admin` | 管理员 | admin | 全部权限（仍受职责分离业务校验约束）、补货、重置、运行演练 |
 
 建议体验路径：`admin` 登录 → 演练中心「一键运行全部剧本」查看 10 个剧本轨迹与断言；
@@ -205,26 +280,27 @@ cd /workspace/169/frontend && /opt/node-22/bin/npm run dev
 
 ## 6. 验证方式与已实际执行的结果
 
-以下验证均在本工作区真实执行（2026-12-07），结论只记录实际输出：
+以下验证均在本工作区真实执行（2026-12-08 复核），结论只记录实际输出：
 
-1. **后端单元/集成测试**：`cd backend && .venv/bin/python -m pytest tests/`
-   → `13 passed`。覆盖：10 个剧本全部内置断言、同一具体件唯一占用、部分合格只退 5000 分、
-   争议复核非原经办 403、回执丢失幂等、末件并发唯一胜者、撤销/验收 6 轮竞争恒一致、
-   全剧本运行后 `reconcile()` 全平衡、FastAPI TestClient 的登录鉴权与三条 HTTP 流程。
-2. **剧本演算**：直接调用 `scenarios.run_all()` → 10/10 剧本 `ok=True`，
-   断言合计 **66/66 通过**（13+6+4+5+9+4+6+6+6+7）；含 8 轮撤销/收货真实线程竞争与末件双线程竞争。
+1. **后端单元/集成测试**：`cd backend && .venv/bin/python -m pytest tests/ -p no:warnings`
+   → **`22 passed`**。在原 13 项（退换货剧本断言、具体件唯一占用、部分合格只退 5000 分、争议复核非原经办 403、
+   回执丢失幂等、并发竞争、FastAPI HTTP 流程）之上，新增 `tests/test_repair.py` 9 项，覆盖：7 个维修剧本全过、
+   诊断不全须补证不猜故障、未获批兼容替代拒绝、本体编号不一致拒绝、自助能力确认强制、第 30 日边界、
+   异议原技师冲突与资金保护、20 卡扣精确重量/工时/未反馈不标修好、维修对账并入全局对账。
+2. **剧本演算**：`scenarios.run_all()` → **17/17 剧本 `ok=True`**（10 退换货 + 7 保内维修），
+   断言合计 **107/107 通过**（退换货 66 + 维修 41：11+5+3+3+4+8+7）。
 3. **真实 HTTP 端到端**：启动 `uvicorn app.main:app --port 8000` 后运行
-   `.venv/bin/python scripts/verify_e2e.py` → **`VERIFY_OK`，43 项检查全部 PASS**：
-   健康检查、`/` 与 `/drill`、`/cs` 深链接 SPA 回退、构建 JS 资源、8 个账号登录角色、
-   错误密码/无令牌 401、`run-all` 十剧本、五日样例最终状态、lin 对未知交付订单补证申请的
-   完整角色协作流程（400 PROOF_REQUIRED → 申请 → 客服 403 越权 → 批准预留 → 交寄 → 到场 →
-   验收 READY → 补发 → 妥投 COMPLETED/CONSUMED）、全局对账通过。
+   `.venv/bin/python scripts/verify_e2e.py` → **`VERIFY_OK`，全部检查 PASS**（脚本内 44 个 `check` 断言点）：
+   健康检查、`/` 与 `/drill`、`/cs`、`/repair` 深链接 SPA 回退、构建 JS 资源、10 个账号登录角色、
+   错误密码/无令牌 401、`run-all` 十七剧本、五日样例最终状态、lin 退换货完整角色协作，以及一条**保内维修
+   HTTP 角色协作**（本体编号 400 → 申请 → 客服 403 越权 → 核购买 → 技师诊断 → 自助能力 400 → 模块预留 →
+   模块出库 10g → 顾客安装检查记 4 小时工时 → 远程核验 REPAIRED 起算保障 → 第 30 日复核受理 →
+   维修域/全局对账通过 → 模块履历可查）。
 4. **前端类型与构建**：`cd frontend && ./node_modules/.bin/tsc --noEmit` → 退出码 0；
-   `./node_modules/.bin/vite build` → 成功（`dist/index.html` + CSS 14.4KB + JS 248KB，51 模块）。
-5. **前端路由渲染冒烟**：用 jsdom + `react-dom/server` 对 12 条路由（含 `/rma/:id`）
-   做 `renderToString` 初始渲染 → 全部 `RENDER_OK`，无组件级异常（冒烟脚本为临时文件，已删除）。
-6. **手工/页面验证建议**：启动后按第 5 节路径点击；演练中心每个剧本可展开完整轨迹与断言；
-   `/dispatch` 的「运行钱物对账」可查看逐项平衡；`/drill` 的「一键运行全部剧本」可重复执行（按 tag 自清）。
+   `./node_modules/.bin/vite build` → 成功（`dist/index.html` + CSS 14.4KB + JS 278.7KB，**54 模块**）。
+5. **手工/页面验证建议**：启动后按第 5 节路径点击；演练中心每个剧本可展开完整轨迹与断言；
+   「保内维修」页含维修单/申请/保障再次报修/模块履历/模块清单兼容五个 tab；
+   `/drill` 的「一键运行全部剧本」可重复执行（剧本按 tag 自清重跑）。
 
 > 说明：本容器内没有 Docker 守护进程/`docker` CLI，因此未实际执行 `docker compose build`；
 > Dockerfile/compose 按标准多阶段与 Compose 规范编写，应用已用等价的本机运行时（同一 Python/Node 版本体系）
@@ -262,3 +338,7 @@ cd /workspace/169/frontend && /opt/node-22/bin/npm run dev
 - 财务/调整：`GET /api/finance/refunds`、`POST /api/finance/refunds/{id}/submit|query`、`GET/POST /api/adjustments`、`POST /api/adjustments/{id}/review|execute`
 - 运营：`GET /api/ops/inventory|ledger|waitlist|reconcile`、`POST /api/ops/restock|inventory-adjustments`、`GET /api/workbench`、`POST /api/admin/reset`
 - 演练：`GET /api/drill/scenarios|runs|whatif/protocol-b`、`POST /api/drill/run/{key}|run-all`
+- 保内维修：`GET /api/repair/modules|compatibility|workbench|reconcile|module-history|guarantees`、`POST /api/repair/compatibility`、
+  `POST /api/repair/repairs`、`GET /api/repair/repairs[/{id}]`、
+  `POST /api/repair/repairs/{id}/cs-check|supplement|diagnose|protocol|shop-return|shop-repair|confirm|module-ship|self-install|remote-verify|disputes|takeover|approve-return|resolve-dispute`、
+  `POST /api/repair/guarantees/{id}/claims`、`POST /api/repair/claims/{id}/decide`
